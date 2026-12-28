@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YandexART · локальный пульт</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=PT+Mono&display=swap');
+  :root {
+    --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --dim: #8b949e;
+    --accent: #58a6ff; --line: #30363d; --ok: #3fb950; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font-family: Inter, system-ui, sans-serif;
+    margin: 0; padding: 2rem 1rem; min-height: 100vh;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin: 0 0 .3rem; }
+  .sub { color: var(--dim); font-size: .85rem; margin-bottom: 1.4rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 1.2rem; margin-bottom: 1rem;
+  }
+  label { display: block; color: var(--dim); font-size: .8rem; margin: .8rem 0 .3rem; }
+  textarea, select, input {
+    width: 100%; background: #0d1117; color: var(--fg);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: .7rem .9rem; font: inherit; font-size: .95rem;
+  }
+  textarea { resize: vertical; min-height: 110px; }
+  textarea:focus, select:focus, input:focus { outline: 1px solid var(--accent); }
+  .row { display: flex; gap: .8rem; }
+  .row > div { flex: 1; }
+  button {
+    background: var(--accent); color: #04121f; border: none; border-radius: 8px;
+    padding: .8rem 1.4rem; font: inherit; font-weight: 600; cursor: pointer;
+    margin-top: 1rem; width: 100%;
+  }
+  button:disabled { opacity: .5; cursor: wait; }
+  #status { margin-top: .8rem; font-size: .9rem; color: var(--dim); min-height: 1.2em; }
+  #status.err { color: var(--err); }
+  #status.ok  { color: var(--ok); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .8rem; }
+  .art { background: #0d1117; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .art img { width: 100%; display: block; }
+  .art .cap {
+    padding: .5rem .7rem; font-size: .72rem; color: var(--dim);
+    font-family: 'PT Mono', monospace; display: flex; justify-content: space-between; gap: .5rem;
+  }
+  .art .cap a { color: var(--accent); text-decoration: none; }
+  .badge { display: inline-block; font-size: .72rem; border: 1px solid var(--line);
+           border-radius: 999px; padding: .1rem .6rem; color: var(--dim); margin-right: .4rem; }
+  .badge.on { color: var(--ok); border-color: var(--ok); }
+  .badge.off { color: var(--err); border-color: var(--err); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>YandexART · локальный пульт</h1>
+  <div class="sub">сервер: <span id="srv">не отвечает</span> · вывод: <span id="outdir"></span></div>
+
+  <div class="card">
+    <span id="kbadge" class="badge off">ключ: ?</span>
+    <span id="fbadge" class="badge off">folder: ?</span>
+    <span id="mbadge" class="badge">модель: ?</span>
+  </div>
+
+  <div class="card">
+    <label for="prompt">Промпт</label>
+    <textarea id="prompt" maxlength="2000" placeholder="опиши картинку..."></textarea>
+    <div class="row">
+      <div>
+        <label for="aspect">Аспект</label>
+        <select id="aspect">
+          <option value="1024x1024">1:1 · 1024×1024</option>
+          <option value="1536x1024" selected>16:9 · 1536×1024</option>
+          <option value="1024x1536">9:16 · 1024×1536</option>
+        </select>
+      </div>
+      <div>
+        <label for="runs">Прогонов</label>
+        <select id="runs">
+          <option>1</option><option>2</option><option>3</option><option>4</option>
+          <option>5</option><option>6</option><option>12</option><option>18</option><option>24</option>
+        </select>
+      </div>
+    </div>
+    <button id="go">▶ Сгенерить</button>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <label>Результаты этой сессии (файлы уже сохранены в art_output/)</label>
+    <div id="gallery" class="grid"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const btn = $('go'), st = $('status');
+
+async function refresh() {
+  try {
+    const r = await fetch('/status');
+    const d = await r.json();
+    $('srv').textContent = 'localhost:8765 — жив';
+    $('outdir').textContent = d.output_dir;
+    setBadge('kbadge', 'ключ: ' + (d.has_key ? 'есть (' + d.key_source + ')' : 'НЕТ'), d.has_key);
+    setBadge('fbadge', 'folder: ' + (d.has_folder ? 'есть (' + d.folder_source + ')' : 'НЕТ'), d.has_folder);
+    $('mbadge').textContent = 'модель: ' + d.model;
+  } catch (e) {
+    $('srv').textContent = 'не отвечает — запусти run.bat';
+  }
+}
+function setBadge(id, text, ok) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = 'badge ' + (ok ? 'on' : 'off');
+}
+
+let busy = false;
+btn.addEventListener('click', async () => {
+  if (busy) return;
+  const prompt = $('prompt').value.trim();
+  if (!prompt) { st.textContent = 'Введи промпт.'; st.className = 'err'; return; }
+  const size = $('aspect').value;
+  const runs = parseInt($('runs').value, 10);
+  busy = true; btn.disabled = true;
+  $('gallery').innerHTML = '';
+  let okCount = 0;
+  for (let i = 1; i <= runs; i++) {
+    st.textContent = `Генерация ${i} из ${runs}...`;
+    st.className = '';
+    try {
+      const r = await fetch('/generate', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({prompt, size})
+      });
+      const d = await r.json();
+      if (!d.ok) { st.textContent = d.error; st.className = 'err'; break; }
+      okCount++;
+      addArt(d);
+      st.textContent = `Готово: ${okCount} из ${runs}. Файл: ${d.file}`;
+      st.className = 'ok';
+    } catch (e) {
+      st.textContent = 'Сервер не отвечает: ' + e;
+      st.className = 'err';
+      break;
+    }
+  }
+  if (okCount === runs) { st.textContent = `Готово: ${okCount}/${runs}, всё в art_output/`; st.className = 'ok'; }
+  busy = false; btn.disabled = false;
+});
+
+function addArt(d) {
+  const div = document.createElement('div');
+  div.className = 'art';
+  const img = document.createElement('img');
+  img.src = 'data:image/jpeg;base64,' + d.b64;
+  const cap = document.createElement('div');
+  cap.className = 'cap';
+  const a = document.createElement('a');
+  a.href = img.src; a.download = d.file; a.textContent = d.file + ' · скачать';
+  cap.appendChild(a);
+  const info = document.createElement('span');
+  info.textContent = d.size + ' · ' + Math.round(d.bytes/1024) + 'КБ';
+  cap.appendChild(info);
+  div.appendChild(img); div.appendChild(cap);
+  $('gallery').prepend(div);
+}
+
+refresh(); setInterval(refresh, 10000);
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+.env
+yandex_api_key.txt
+folder_id.txt
+art_output/
+__pycache__/
+*.pyc
