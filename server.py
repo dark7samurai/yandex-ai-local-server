@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 server.py — локальный мини-сервер для yandex-ai-local-server.
-Генерация YandexART из браузерного пульта, без cmd и без CORS:
+Генерация изображений Yandex из браузерного пульта, без cmd и без CORS:
 сервер слушает localhost:8765, страница index.html шлёт ему запросы.
 
 Запуск:  run.bat   (или: python server.py)
@@ -12,7 +12,13 @@ server.py — локальный мини-сервер для yandex-ai-local-se
   2) переменные окружения:      YC_API_KEY / YC_FOLDER_ID
   3) файлы: yandex_api_key.txt / folder_id.txt (рядом со скриптом)
 
-Картинки: art_output/art_YYYYMMDD_HHMMSS.jpg (+ .txt с промптом)
+Модель: пульт может передать имя модели (после art://<folder>/) или полный URI
+art://<folder>/<name>. Дефолт — актуальная aliceai-image-art-3.0.
+Любая другая модель проверяется живым запросом: если API её не знает —
+текст ошибки вернётся на пульт без правок кода.
+
+Папка вывода: пульт может передать относительный путь (создаётся при
+необходимости). Абсолютные пути и ".." запрещены. Дефолт — art_output.
 """
 
 import base64
@@ -25,9 +31,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
-OUT_DIR = BASE_DIR / "art_output"
+DEFAULT_OUT = "art_output"
 URL = "https://ai.api.cloud.yandex.net/v1/images/generations"
-MODEL_SUFFIX = "aliceai-image-art-3.0"
+MODEL_DEFAULT = "aliceai-image-art-3.0"
+PROMPT_LIMIT = 500  # лимит промпта Yandex AI Studio Images API
 PORT = 8765
 TIMEOUT = 120
 
@@ -71,9 +78,30 @@ def load_folder():
     return None, None
 
 
-def generate_once(prompt, size, folder_id, api_key):
+def build_model_uri(raw, folder_id):
+    """Имя модели или полный URI -> URI вида art://<folder>/<name>."""
+    raw = (raw or "").strip()
+    if not raw:
+        raw = MODEL_DEFAULT
+    if raw.startswith("art://"):
+        return raw
+    if raw.startswith(("http://", "https://", "gpt://")) or ".." in raw or "\\" in raw:
+        raise RuntimeError(f"Недопустимый идентификатор модели: {raw}")
+    return f"art://{folder_id}/{raw}"
+
+
+def safe_outdir(raw):
+    raw = (raw or DEFAULT_OUT).strip().strip("\\/").strip()
+    if not raw:
+        raw = DEFAULT_OUT
+    if raw.startswith(("/", "~")) or (len(raw) > 1 and raw[1] == ":") or ".." in raw:
+        raise RuntimeError(f"Недопустимый путь вывода: {raw}")
+    return BASE_DIR / raw
+
+
+def generate_once(prompt, size, model_uri, api_key):
     payload = {
-        "model": f"art://{folder_id}/{MODEL_SUFFIX}",
+        "model": model_uri,
         "prompt": prompt,
         "size": size,
     }
@@ -109,19 +137,19 @@ def generate_once(prompt, size, folder_id, api_key):
     return img_b64
 
 
-def save_image(img_b64, prompt, size):
+def save_image(img_b64, prompt, size, model_name, out_dir):
     img_bytes = base64.b64decode(img_b64)
     ext = ".png" if img_bytes[:4] == b"\x89PNG" else ".jpg"
-    OUT_DIR.mkdir(exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    fname = OUT_DIR / f"art_{stamp}{ext}"
+    fname = out_dir / f"art_{stamp}{ext}"
     while fname.exists():
         stamp = f"{time.strftime('%Y%m%d_%H%M%S')}_{int(time.time() * 1000) % 10000}"
-        fname = OUT_DIR / f"art_{stamp}{ext}"
+        fname = out_dir / f"art_{stamp}{ext}"
     fname.write_bytes(img_bytes)
-    meta = OUT_DIR / f"art_{stamp}.txt"
+    meta = out_dir / f"art_{stamp}.txt"
     meta.write_text(
-        f"промпт: {prompt}\nразмер: {size}\nмодель: {MODEL_SUFFIX}\n"
+        f"промпт: {prompt}\nразмер: {size}\nмодель: {model_name}\n"
         f"дата: {time.strftime('%Y-%m-%d %H:%M:%S')}\n",
         encoding="utf-8",
     )
@@ -161,8 +189,8 @@ class Handler(BaseHTTPRequestHandler):
                 "key_source": ksrc,
                 "has_folder": bool(folder),
                 "folder_source": fsrc,
-                "model": MODEL_SUFFIX,
-                "output_dir": str(OUT_DIR),
+                "model": MODEL_DEFAULT,
+                "output_dir": str(BASE_DIR / DEFAULT_OUT),
             })
         else:
             self._json(404, {"ok": False, "error": "неизвестный путь"})
@@ -182,8 +210,8 @@ class Handler(BaseHTTPRequestHandler):
         if not prompt:
             self._json(400, {"ok": False, "error": "Пустой промпт"})
             return
-        if len(prompt) > 2000:
-            self._json(400, {"ok": False, "error": f"Промпт слишком длинный ({len(prompt)} симв., лимит 2000)"})
+        if len(prompt) > PROMPT_LIMIT:
+            self._json(400, {"ok": False, "error": f"Промпт слишком длинный ({len(prompt)} симв., лимит API {PROMPT_LIMIT})"})
             return
         key, ksrc = load_key()
         folder, fsrc = load_folder()
@@ -195,24 +223,32 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         try:
-            img_b64 = generate_once(prompt, size, folder, key)
+            model_uri = build_model_uri(data.get("model"), folder)
+            out_dir = safe_outdir(data.get("outdir"))
+        except RuntimeError as e:
+            self._json(400, {"ok": False, "error": str(e)})
+            return
+        try:
+            img_b64 = generate_once(prompt, size, model_uri, key)
         except RuntimeError as e:
             self._json(502, {"ok": False, "error": str(e)})
             return
-        fname, mname, nbytes = save_image(img_b64, prompt, size)
+        model_name = model_uri.replace(f"art://{folder}/", "")
+        fname, mname, nbytes = save_image(img_b64, prompt, size, model_name, out_dir)
         self._json(200, {"ok": True, "file": fname, "meta": mname, "bytes": nbytes,
-                         "b64": img_b64, "size": size})
+                         "b64": img_b64, "size": size, "model": model_name,
+                         "outdir": str(out_dir)})
 
 
 if __name__ == "__main__":
     load_env_file()
     key, ksrc = load_key()
     folder, fsrc = load_folder()
-    print("=== YandexART local server ===")
+    print("=== YandexAI local server ===")
     print(f"Ключ:      {'есть (' + (ksrc or '') + ')' if key else 'НЕТ — см. подсказку выше'}")
     print(f"Folder:    {'есть (' + (fsrc or '') + ')' if folder else 'НЕТ'}")
-    print(f"Модель:    {MODEL_SUFFIX}")
+    print(f"Модель:    {MODEL_DEFAULT} (+ выбор в пульте)")
     print(f"Пульт:     http://localhost:8765")
-    print(f"Картинки:  {OUT_DIR}")
+    print(f"Картинки:  {BASE_DIR / DEFAULT_OUT} (папку можно менять в пульте)")
     print("Ctrl+C — стоп.")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
