@@ -1,4 +1,4 @@
-# yandex-ai-local-server
+# Yandex AI Studio - Local Server
 
 Локальный веб-пульт для генерации YandexART (`aliceai-image-art-3.0`) без cmd и без CORS:
 мини-сервер на `localhost:8765` + страница-интерфейс. Ключ не попадает ни в код, ни в репозиторий.
